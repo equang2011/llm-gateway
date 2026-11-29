@@ -5,10 +5,10 @@ application** that calls this gateway over HTTP. It describes the contract as
 it exists today. The gateway is under active development — capabilities will
 be added over time — so treat this as a snapshot, not a permanent spec. If
 this document and the running gateway's actual behavior ever disagree, the
-running gateway wins; when in doubt, check `README.md` and `ROADMAP.md` in
-this repo for the current state before assuming a capability exists.
+running gateway wins; when in doubt, check `README.md` in this repo for the
+current state before assuming a capability exists.
 
-_Last verified against the code: 2026-11-03 (commit `b267ac9`)._
+_Last verified against the code: 2026-11-29 (commit `2af4d23`)._
 
 ## What this service is
 
@@ -25,11 +25,13 @@ server-side and returns a normalized response.
 
 ## Authentication
 
-Every request to `POST /invoke` requires:
+Every request to `POST /invoke` and `GET /models` requires:
 
 ```
-Authorization: Bearer <GATEWAY_API_KEY>
+Authorization: Bearer gw_...
 ```
+
+The `Bearer ` prefix is case-sensitive (`bearer gw_...` is rejected).
 
 Each consuming application gets **its own gateway API key** (prefix `gw_`),
 issued by the gateway owner. Keys are not interchangeable between apps: each
@@ -46,7 +48,7 @@ it as a liveness check, not a capability check.
 Missing, malformed, unknown, or revoked credentials all return `401` in the
 error envelope described below, before any provider call is made.
 
-## The only endpoint that matters: `POST /invoke`
+## `POST /invoke`
 
 ### Request body
 
@@ -126,26 +128,39 @@ Failures raised by the gateway use one consistent envelope:
 | 400         | `unsupported_model` | The `model` alias is not one this gateway supports               |
 | 401         | `unauthorized`      | Missing, invalid, or revoked gateway credentials                 |
 | 403         | `model_forbidden`   | Your key exists but is not allowed to use the requested model    |
-| 502         | `provider_error`    | Provider returned an HTTP error, or an unusable body             |
+| 502         | `provider_error`    | Provider returned an HTTP error status, or a body that failed validation |
 | 504         | `provider_timeout`  | Provider did not respond in time                                 |
 
-A malformed request body (missing field, bad `role`, wrong types) returns `422`
-in FastAPI's **standard validation format**, which is *not* the envelope above
-— `detail` is a list of validation errors. Handle `422` separately; it means a
-bug in your client, not a gateway or provider problem.
+`502 provider_error` has two causes that differ only in `message`: the provider
+returned an error status, or it returned a body the gateway could not turn into
+a response. It is also what you get if the gateway's own provider credential is
+missing, which is an operator problem, not yours.
+
+Two kinds of failure are **not** in the envelope:
+
+- A malformed request body (missing field, bad `role`, wrong types) returns
+  `422` in FastAPI's **standard validation format**: `detail` is a list of
+  validation errors. It means a bug in your client, not a gateway or provider
+  problem.
+- Some provider failures are not mapped and come back as `500` with the
+  plain-text body `Internal Server Error` and no JSON: the gateway failing to
+  connect to the provider, a connection dropped mid-response, and a provider
+  `200` with a missing or empty `choices` or a non-JSON body. Treat a `500`
+  like a `502`.
 
 Your integration should branch on the top-level HTTP status first, and use
-`code` for logging/telemetry — don't parse `message` programmatically, it's
-meant for humans and may change wording.
+`code` for logging/telemetry (when the body is the envelope) — don't parse
+`message` programmatically, it's meant for humans and may change wording.
 
 Retry guidance: `400`, `401`, `403`, and `422` are not retryable — fix the
-request or the key. `502` and `504` may be transient; retry with backoff and a
-low retry cap, because every attempt can spend real provider credits.
+request or the key. `500`, `502` and `504` may be transient; retry with backoff
+and a low retry cap, because every attempt can spend real provider credits.
 
-**Known gap — timeouts:** the gateway's call to the provider uses a 30-second
-`httpx` timeout, but that is not a hard cap on total duration, and a single
-call has been observed taking several minutes before completing. Enforce your
-own total timeout client-side; do not assume the gateway will fail fast.
+**Known gap — timeouts:** the gateway's call to the provider uses
+`httpx` `timeout=30.0`, which bounds connect, read, write and pool waits
+separately — it is not a cap on total duration, and a single call has been
+observed taking several minutes before completing. Enforce your own total
+timeout client-side; do not assume the gateway will fail fast.
 
 ## Minimal example (Python)
 
@@ -153,21 +168,33 @@ own total timeout client-side; do not assume the gateway will fail fast.
 import os
 import httpx
 
-GATEWAY_URL = os.environ["GATEWAY_URL"]  # e.g. http://127.0.0.1:8000/invoke
+GATEWAY_BASE_URL = os.environ["GATEWAY_BASE_URL"]  # e.g. http://127.0.0.1:8000
 GATEWAY_API_KEY = os.environ["GATEWAY_API_KEY"]  # your app's own gw_... key
+HEADERS = {"Authorization": f"Bearer {GATEWAY_API_KEY}"}
+
+
+def list_models() -> list[str]:
+    response = httpx.get(f"{GATEWAY_BASE_URL}/models", headers=HEADERS, timeout=10.0)
+    response.raise_for_status()
+    return [m["alias"] for m in response.json()["models"]]
 
 
 def invoke(model: str, messages: list[dict]) -> dict:
     response = httpx.post(
-        GATEWAY_URL,
-        headers={"Authorization": f"Bearer {GATEWAY_API_KEY}"},
+        f"{GATEWAY_BASE_URL}/invoke",
+        headers=HEADERS,
         json={"model": model, "messages": messages},
-        # Hard client-side cap: connect/read/write/pool each bounded.
+        # httpx bounds connect/read/write/pool each; not total duration.
         timeout=httpx.Timeout(60.0),
     )
-    response.raise_for_status()  # on failure, inspect response.json()["detail"]
+    # On 4xx/502/504, response.json()["detail"]["error"]["code"] is the code.
+    # 422 has a list in "detail"; a 500 has no JSON body.
+    response.raise_for_status()
     return response.json()
 ```
+
+`GATEWAY_API_KEY` and `GATEWAY_BASE_URL` are names for *your* app's
+configuration; the gateway does not read them.
 
 ## What NOT to assume
 
@@ -190,5 +217,4 @@ capabilities change:
 
 - `app/models.py` — the actual `InvokeRequest`/`InvokeResponse` schema.
 - `app/model_catalog.py` — the supported model aliases.
-- `README.md` — current API surface and setup.
-- `ROADMAP.md` — what's planned next, and what's explicitly deferred.
+- `README.md` — current API surface, setup, and known limitations.
