@@ -14,3 +14,10 @@ SUPPORTED_MODELS = {
     "typesafe-jev-1.13": "typesafe/jev-1.13",
     "qwen-3.8-27b": "qwen/qwen3.8-27b",
 }
+
+# Kept apart from SUPPORTED_MODELS because these cannot chat: /invoke accepts only
+# the aliases above, and /embeddings accepts only the aliases below.
+EMBEDDING_MODELS = {
+    "openai-text-embedding-3-small": "openai/text-embedding-3-small",
+    "openai-text-embedding-3-large": "openai/text-embedding-3-large",
+}

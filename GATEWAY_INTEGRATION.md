@@ -25,7 +25,7 @@ server-side and returns a normalized response.
 
 ## Authentication
 
-Every request to `POST /invoke` requires:
+Every request to `POST /invoke` and `POST /embeddings` requires:
 
 ```
 Authorization: Bearer <GATEWAY_API_KEY>
@@ -46,7 +46,7 @@ it as a liveness check, not a capability check.
 Missing, malformed, unknown, or revoked credentials all return `401` in the
 error envelope described below, before any provider call is made.
 
-## The only endpoint that matters: `POST /invoke`
+## Chat: `POST /invoke`
 
 ### Request body
 
@@ -97,7 +97,7 @@ use, ask the gateway owner to update the key — don't work around it.
 reported by the provider (it falls back to the gateway's mapping if the provider
 omits it). Store it if you need to know exactly which model produced an output.
 
-### Listing your models: `GET /models`
+### Listing your chat models: `GET /models`
 
 Requires the same `Authorization` header as `/invoke`. Returns only the aliases
 your key may use right now:
@@ -111,7 +111,36 @@ your key may use right now:
 ```
 
 Being listed means the gateway will accept the alias. It does not prove the
-provider is currently serving that model.
+provider is currently serving that model. Embedding aliases are not listed here,
+because `/invoke` would reject them.
+
+## Embeddings: `POST /embeddings`
+
+```json
+{ "model": "openai-text-embedding-3-small", "input": ["first text", "second text"] }
+```
+
+- `model` — **required.** An embedding alias from `EMBEDDING_MODELS` in
+  `app/model_catalog.py`. Chat aliases are rejected with `400 unsupported_model`.
+- `input` — **required.** A list of 1 to 2048 non-empty strings, even for one text.
+- No other fields are used. In particular, `dimensions` is ignored.
+
+```json
+{
+  "model": "openai-text-embedding-3-small",
+  "data": [
+    { "index": 0, "embedding": [0.012, -0.034] },
+    { "index": 1, "embedding": [0.051, 0.007] }
+  ],
+  "provider_model": "openai/text-embedding-3-small"
+}
+```
+
+`data` is in input order, with exactly one vector per input. Vectors from different
+models can't be compared, so if you change `model`, embed all your texts again.
+
+A key with an allowlist needs the embedding alias on that list, or it gets
+`403 model_forbidden`.
 
 ### Error responses
 
@@ -188,7 +217,7 @@ def invoke(model: str, messages: list[dict]) -> dict:
 This gateway's own repo — not this document — is the source of truth once
 capabilities change:
 
-- `app/models.py` — the actual `InvokeRequest`/`InvokeResponse` schema.
+- `app/models.py` — the actual request and response schemas.
 - `app/model_catalog.py` — the supported model aliases.
 - `README.md` — current API surface and setup.
 - `ROADMAP.md` — what's planned next, and what's explicitly deferred.

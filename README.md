@@ -47,6 +47,32 @@ Requires `Authorization: Bearer <GATEWAY_API_KEY>`.
 }
 ```
 
+### `POST /embeddings`
+
+Same `Authorization` header. Turns each text into a vector for semantic search.
+
+```json
+{
+  "model": "openai-text-embedding-3-small",
+  "input": ["first text", "second text"]
+}
+```
+
+`input` is a list of 1 to 2048 non-empty strings. Response (vectors shortened):
+
+```json
+{
+  "model": "openai-text-embedding-3-small",
+  "data": [
+    { "index": 0, "embedding": [0.012, -0.034] },
+    { "index": 1, "embedding": [0.051, 0.007] }
+  ],
+  "provider_model": "openai/text-embedding-3-small"
+}
+```
+
+`data` is always in input order, with exactly one vector per input.
+
 ### Error contract
 
 Failures return a consistent envelope rather than leaking provider internals:
