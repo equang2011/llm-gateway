@@ -19,4 +19,5 @@ SUPPORTED_MODELS = {
 # the aliases above, and /embeddings accepts only the aliases below.
 EMBEDDING_MODELS = {
     "openai-text-embedding-3-small": "openai/text-embedding-3-small",
+    "openai-text-embedding-3-large": "openai/text-embedding-3-large",
 }
