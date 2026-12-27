@@ -9,10 +9,23 @@ from pydantic import ValidationError
 
 from app.db.models import GatewayApiKey
 from app.dependencies import require_gateway_key
-from app.model_catalog import SUPPORTED_MODELS
-from app.models import InvokeRequest, InvokeResponse, ModelInfo, ModelsResponse
+from app.model_catalog import EMBEDDING_MODELS, SUPPORTED_MODELS
+from app.models import (
+    EmbeddingsRequest,
+    EmbeddingsResponse,
+    InvokeRequest,
+    InvokeResponse,
+    ModelInfo,
+    ModelsResponse,
+)
 from app.observability import log_invocation
-from app.providers.openrouter import invoke_openrouter, normalize_openrouter_response
+from app.providers.openrouter import (
+    InvalidProviderResponse,
+    embed_openrouter,
+    invoke_openrouter,
+    normalize_embeddings_response,
+    normalize_openrouter_response,
+)
 from app.security.model_permissions import is_model_allowed
 
 logging.basicConfig(
@@ -159,6 +172,105 @@ def invoke(
             elapsed_ms=elapsed_time,
             app_name=api_key.app_name,
             api_key_id=api_key.id,
+        )
+
+    return response
+
+
+def _gateway_error(status_code: int, code: str, message: str) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={"error": {"code": code, "message": message}},
+    )
+
+
+@app.post("/embeddings", response_model=EmbeddingsResponse)
+def create_embeddings(
+    request: EmbeddingsRequest,
+    api_key: Annotated[
+        GatewayApiKey,
+        Depends(require_gateway_key),
+    ],
+) -> EmbeddingsResponse:
+
+    logger.info(
+        "embeddings_started app_name=%s api_key_id=%s model=%s "
+        "input_count=%s input_chars=%s",
+        api_key.app_name,
+        api_key.id,
+        request.model,
+        len(request.input),
+        sum(len(text) for text in request.input),
+    )
+
+    start = time.perf_counter()
+    outcome = "unexpected_error"
+    gateway_status = 500
+
+    try:
+        if request.model not in EMBEDDING_MODELS:
+            outcome = "unsupported_model"
+            gateway_status = 400
+            raise _gateway_error(
+                400,
+                "unsupported_model",
+                "The requested model is not a supported embedding model.",
+            )
+
+        if not is_model_allowed(request.model, api_key.allowed_models):
+            outcome = "model_forbidden"
+            gateway_status = 403
+            raise _gateway_error(
+                403,
+                "model_forbidden",
+                "This API key cannot access the requested model.",
+            )
+
+        response = normalize_embeddings_response(
+            embed_openrouter(request),
+            requested_model=request.model,
+            input_count=len(request.input),
+        )
+
+        outcome = "success"
+        gateway_status = 200
+
+    except httpx.TimeoutException as err:
+        outcome = "timeout"
+        gateway_status = 504
+        raise _gateway_error(
+            504, "provider_timeout", "The upstream model provider timed out."
+        ) from err
+    except httpx.HTTPStatusError as err:
+        outcome = "status_error"
+        gateway_status = 502
+        raise _gateway_error(
+            502, "provider_error", "The upstream model provider returned an error."
+        ) from err
+    except httpx.RequestError as err:
+        outcome = "connection_error"
+        gateway_status = 502
+        raise _gateway_error(
+            502, "provider_error", "The upstream model provider could not be reached."
+        ) from err
+    except InvalidProviderResponse as err:
+        outcome = "invalid_provider_response"
+        gateway_status = 502
+        raise _gateway_error(
+            502,
+            "provider_error",
+            "The upstream model provider returned an unexpected response.",
+        ) from err
+
+    finally:
+        log_invocation(
+            model=request.model,
+            outcome=outcome,
+            gateway_status=gateway_status,
+            elapsed_ms=(time.perf_counter() - start) * 1000,
+            app_name=api_key.app_name,
+            api_key_id=api_key.id,
+            event="embeddings_completed",
         )
 
     return response
