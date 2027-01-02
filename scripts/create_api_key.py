@@ -13,8 +13,8 @@ import argparse
 
 from app.database import SessionLocal
 from app.db.models import GatewayApiKey
-from app.model_catalog import SUPPORTED_MODELS
 from app.security.api_keys import generate_api_key, hash_api_key
+from app.security.model_permissions import validate_allowed_models
 
 
 def parse_args():
@@ -40,15 +40,6 @@ def parse_args():
     )
 
     return parser.parse_args()
-
-
-def validate_allowed_models(allowed_models: list[str] | None) -> None:
-    if allowed_models is None:
-        return
-    unknown = set(allowed_models) - set(SUPPORTED_MODELS)
-
-    if unknown:
-        raise ValueError(f"Unsupported model aliases: {sorted(unknown)}")
 
 
 def main():
