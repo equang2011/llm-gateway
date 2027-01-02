@@ -60,7 +60,11 @@ def list_models(
     )
 
 
-@app.post("/invoke", response_model=InvokeResponse)
+@app.post(
+    "/invoke",
+    response_model=InvokeResponse,
+    response_model_exclude_unset=True,
+)
 def invoke(
     request: InvokeRequest,
     api_key: Annotated[
@@ -71,12 +75,13 @@ def invoke(
 
     logger.info(
         "invoke_started app_name=%s api_key_id=%s model=%s "
-        "message_count=%s input_chars=%s",
+        "message_count=%s input_chars=%s tool_count=%s",
         api_key.app_name,
         api_key.id,
         request.model,
         len(request.messages),
-        sum(len(m.content) for m in request.messages),
+        sum(len(m.content or "") for m in request.messages),
+        len(request.tools or []),
     )
 
     start = time.perf_counter()
@@ -118,6 +123,8 @@ def invoke(
         response = normalize_openrouter_response(
             provider_result,
             requested_model=request.model,
+            # Only tool conversations have to send the reasoning back.
+            include_reasoning=bool(request.tools),
         )
 
         outcome = "success"
@@ -147,7 +154,7 @@ def invoke(
                 }
             },
         ) from err
-    except ValidationError as err:
+    except (ValidationError, InvalidProviderResponse) as err:
         outcome = "invalid_provider_response"
         gateway_status = 502
         raise HTTPException(

@@ -37,7 +37,7 @@ Requires `Authorization: Bearer <GATEWAY_API_KEY>`.
 }
 ```
 
-`role` is one of `system`, `user`, or `assistant`. Response:
+`role` is one of `system`, `user`, `assistant`, or `tool`. Response:
 
 ```json
 {
@@ -46,6 +46,9 @@ Requires `Authorization: Bearer <GATEWAY_API_KEY>`.
   "finish_reason": "stop"
 }
 ```
+
+To let the model ask for tools, also send `tools`. See "Tool calls" in
+[GATEWAY_INTEGRATION.md](GATEWAY_INTEGRATION.md).
 
 ### `POST /embeddings`
 
