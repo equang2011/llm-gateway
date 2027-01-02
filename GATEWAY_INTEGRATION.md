@@ -67,9 +67,12 @@ error envelope described below, before any provider call is made.
   `app/model_catalog.py` and **will change over time** — call `GET /models` to see
   which aliases your key may use rather than hardcoding the full list.
 - `messages` — **required.** Ordered list of `{role, content}`. `role` is one
-  of `"system"`, `"user"`, `"assistant"`.
-- **No other fields are currently accepted.** There is no `temperature`,
-  `max_tokens`, `response_format`, or streaming support yet. If your prompt
+  of `"system"`, `"user"`, `"assistant"`, `"tool"`. Tool conversations add a few
+  fields, described under [Tool calls](#tool-calls).
+- `tools` — optional. The tools the model may ask for.
+- **No other fields are supported.** Unknown fields are ignored without an error.
+  There is no `temperature`, `max_tokens`, `response_format`, `tool_choice`, or
+  streaming support yet. If your prompt
   needs deterministic output or structured JSON, do it via prompt instructions
   for now, not request parameters.
 
@@ -96,6 +99,77 @@ use, ask the gateway owner to update the key — don't work around it.
 `"length"`). `provider_model` is the underlying model that served the call, as
 reported by the provider (it falls back to the gateway's mapping if the provider
 omits it). Store it if you need to know exactly which model produced an output.
+
+### Tool calls
+
+The model never runs a tool. It asks for one, your code runs it, and you send the
+result back in a second call. The gateway only carries the messages.
+
+**1. Send the question and the tools.**
+
+```json
+{
+  "model": "deepseek-v4.1-flash",
+  "messages": [{ "role": "user", "content": "How should I retry a failed call?" }],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "search_notes",
+        "description": "Search the study notes.",
+        "parameters": {
+          "type": "object",
+          "properties": { "query": { "type": "string" } },
+          "required": ["query"]
+        }
+      }
+    }
+  ]
+}
+```
+
+**2. Check the reply for `tool_calls`.** The field is missing when the model
+answered in text, so use `reply.get("tool_calls")`.
+
+```json
+{
+  "model": "deepseek-v4.1-flash",
+  "content": null,
+  "finish_reason": "tool_calls",
+  "provider_model": "deepseek/deepseek-v4.1-flash",
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "type": "function",
+      "function": { "name": "search_notes", "arguments": "{\"query\": \"retries\"}" }
+    }
+  ]
+}
+```
+
+`arguments` is JSON **text** written by the model. Parse it with `json.loads`, and
+expect that it is sometimes invalid. `content` can be `null` or text here.
+
+**3. Run the tool, then send everything again,** with two kinds of message added:
+the assistant message you just received, and one `tool` message per tool call.
+
+```json
+[
+  { "role": "user", "content": "How should I retry a failed call?" },
+  { "role": "assistant", "content": null, "tool_calls": ["...as received..."] },
+  { "role": "tool", "tool_call_id": "call_1", "content": "Use backoff with jitter." }
+]
+```
+
+- Send `tools` on every call, not only the first.
+- `tool_call_id` must match the `id` of the request it answers.
+- If the reply has `reasoning_details`, copy it unchanged onto the assistant
+  message. Some models refuse the next call without it. It is only returned when
+  you send `tools`.
+- Not every model in the catalog supports tools. One that doesn't fails with
+  `502 provider_error`.
+
+`scripts/tool_call_check.py` runs this exchange once against a real model.
 
 ### Listing your chat models: `GET /models`
 

@@ -27,17 +27,25 @@ def build_openrouter_payload(request: InvokeRequest) -> dict:
     messages = []
 
     for message in request.messages:
-        messages.append(
-            {
-                "role": message.role,
-                "content": message.content,
-            }
-        )
+        item = {
+            "role": message.role,
+            "content": message.content,
+        }
+        if message.tool_calls:
+            item["tool_calls"] = [call.model_dump() for call in message.tool_calls]
+        if message.tool_call_id:
+            item["tool_call_id"] = message.tool_call_id
+        if message.reasoning_details:
+            item["reasoning_details"] = message.reasoning_details
+        messages.append(item)
 
-    return {
+    payload = {
         "model": SUPPORTED_MODELS[request.model],
         "messages": messages,
     }
+    if request.tools:
+        payload["tools"] = request.tools
+    return payload
 
 
 def _post_openrouter(path: str, payload: dict) -> httpx.Response:
@@ -74,21 +82,36 @@ def invoke_openrouter(request: InvokeRequest) -> dict:
 def normalize_openrouter_response(
     result: dict,
     requested_model: str,
+    include_reasoning: bool = False,
 ) -> InvokeResponse:
 
     try:
         choices = result["choices"][0]
+        message = choices["message"]
+
+        # Set only when present: the route leaves unset fields out of the JSON.
+        extra = {}
+        if message.get("tool_calls"):
+            extra["tool_calls"] = message["tool_calls"]
+            content = message.get("content")
+        else:
+            content = message["content"]
+            if content is None:
+                raise InvalidProviderResponse("no content and no tool calls")
+        if include_reasoning and message.get("reasoning_details"):
+            extra["reasoning_details"] = message["reasoning_details"]
 
         return InvokeResponse(
             model=requested_model,
-            content=choices["message"]["content"],
+            content=content,
             finish_reason=choices["finish_reason"],
             # Prefer what OpenRouter says served the call; the catalog value is
             # only what we asked for.
             provider_model=result.get("model") or SUPPORTED_MODELS[requested_model],
+            **extra,
         )
 
-    except (KeyError, ValidationError, IndexError):
+    except (KeyError, ValidationError, IndexError, InvalidProviderResponse):
         choice = result.get("choices") or []
         first = choice[0] if choice and isinstance(choice[0], dict) else {}
         message = first.get("message")
